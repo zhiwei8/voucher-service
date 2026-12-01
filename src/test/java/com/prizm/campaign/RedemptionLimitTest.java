@@ -7,13 +7,21 @@ import com.prizm.campaign.repository.RedemptionRepository;
 import com.prizm.campaign.repository.VoucherRepository;
 import com.prizm.campaign.service.AuditClient;
 import com.prizm.campaign.service.VoucherService;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.test.context.jdbc.Sql;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.context.jdbc.Sql.ExecutionPhase.AFTER_TEST_METHOD;
@@ -105,6 +113,89 @@ class RedemptionLimitTest {
 
         assertOk(voucherService.redeem("MRDK-0001", "user-a"));
         assertLimitRejected(voucherService.redeem("MRDK-0002", "user-a"), 1);
+    }
+
+    // Repeated so a race shows up reliably rather than by luck.
+    @RepeatedTest(value = 10, name = "{displayName} {currentRepetition}/{totalRepetitions}")
+    void concurrentRedeemsBySameUserRespectLimit() throws Exception {
+        List<Callable<RedeemResponse>> calls = List.of(
+                () -> voucherService.redeem("RAYA-0001", "user-c"),
+                () -> voucherService.redeem("RAYA-0002", "user-c"),
+                () -> voucherService.redeem("RAYA-0003", "user-c"),
+                () -> voucherService.redeem("RAYA-0006", "user-c"));
+
+        List<RedeemResponse> results = runConcurrently(calls);
+
+        assertEquals(2, countOk(results), "results: " + messages(results));
+        assertEquals(2, redemptionRepository.countByCampaignIdAndUserId(1L, "user-c"));
+    }
+
+    @RepeatedTest(value = 10, name = "{displayName} {currentRepetition}/{totalRepetitions}")
+    void concurrentRedeemsOfSameVoucherSucceedOnce() throws Exception {
+        List<Callable<RedeemResponse>> calls = List.of(
+                () -> voucherService.redeem("RAYA-0001", "user-d1"),
+                () -> voucherService.redeem("RAYA-0001", "user-d2"),
+                () -> voucherService.redeem("RAYA-0001", "user-d3"),
+                () -> voucherService.redeem("RAYA-0001", "user-d4"));
+
+        List<RedeemResponse> results = runConcurrently(calls);
+
+        assertEquals(1, countOk(results), "results: " + messages(results));
+        for (RedeemResponse r : results) {
+            if (!"OK".equals(r.getResult())) {
+                assertEquals("Voucher already redeemed", r.getMessage());
+            }
+        }
+        Long voucherId = voucherRepository.findByCode("RAYA-0001").getId();
+        assertEquals(1, redemptionRepository.findByVoucherId(voucherId).size());
+        assertEquals(99, campaignRepository.findById(1L).orElseThrow().getRemainingStock());
+    }
+
+    /**
+     * Runs all calls on separate threads, released at the same instant by a latch.
+     * An exception (e.g. a lock timeout) is turned into a FAILED response so it
+     * counts as "not OK" instead of aborting the test.
+     */
+    private static List<RedeemResponse> runConcurrently(List<Callable<RedeemResponse>> calls)
+            throws Exception {
+        int n = calls.size();
+        ExecutorService pool = Executors.newFixedThreadPool(n);
+        CountDownLatch ready = new CountDownLatch(n);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<RedeemResponse>> futures = new ArrayList<>();
+            for (Callable<RedeemResponse> call : calls) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    try {
+                        return call.call();
+                    } catch (Exception e) {
+                        return RedeemResponse.fail("EXCEPTION: " + e);
+                    }
+                }));
+            }
+            ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+
+            List<RedeemResponse> results = new ArrayList<>();
+            for (Future<RedeemResponse> f : futures) {
+                results.add(f.get(10, TimeUnit.SECONDS));
+            }
+            return results;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static long countOk(List<RedeemResponse> results) {
+        return results.stream().filter(r -> "OK".equals(r.getResult())).count();
+    }
+
+    private static List<String> messages(List<RedeemResponse> results) {
+        return results.stream()
+                .map(r -> r.getResult() + (r.getMessage() == null ? "" : " (" + r.getMessage() + ")"))
+                .toList();
     }
 
     private static void assertOk(RedeemResponse res) {

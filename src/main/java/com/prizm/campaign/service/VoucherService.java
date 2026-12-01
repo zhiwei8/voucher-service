@@ -56,6 +56,14 @@ public class VoucherService {
             return RedeemResponse.fail("Campaign out of stock");
         }
 
+        // Voided redemptions still count: /void is unauthenticated, so excluding them
+        // would allow redeem -> void -> redeem around the limit.
+        long used = redemptionRepository.countByCampaignIdAndUserId(campaign.getId(), userId);
+        if (used >= campaign.getMaxRedemptionsPerUser()) {
+            return RedeemResponse.fail("Redemption limit reached: a user may redeem at most "
+                    + campaign.getMaxRedemptionsPerUser() + " voucher(s) in this campaign");
+        }
+
         voucher.setStatus("REDEEMED");
         voucher.setRedeemedBy(userId);
         voucher.setRedeemedAt(new Date());

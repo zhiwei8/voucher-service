@@ -1,8 +1,12 @@
 package com.prizm.campaign;
 
+import com.prizm.campaign.dto.RedeemResponse;
 import com.prizm.campaign.model.Campaign;
 import com.prizm.campaign.repository.CampaignRepository;
+import com.prizm.campaign.repository.RedemptionRepository;
+import com.prizm.campaign.repository.VoucherRepository;
 import com.prizm.campaign.service.AuditClient;
+import com.prizm.campaign.service.VoucherService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -21,6 +25,11 @@ import static org.springframework.test.context.jdbc.Sql.ExecutionPhase.BEFORE_TE
  * The H2 database (mem:campaigndb, DB_CLOSE_DELAY=-1) is shared by every Spring
  * context in the test JVM, so we reset it before AND after each test: before so
  * each test starts from seed data, after so other test classes don't see our writes.
+ *
+ * Seed data used here (see data.sql):
+ *   campaign 1: active vouchers RAYA-0001/0002/0003/0006, remaining_stock 100;
+ *               user-99 already has 2 redemption rows (RAYA-0004 redeemed, RAYA-0005 voided)
+ *   campaign 2: active vouchers MRDK-0001/0002
  */
 @SpringBootTest
 @Sql(scripts = {"/schema.sql", "/data.sql"}, executionPhase = BEFORE_TEST_METHOD)
@@ -31,7 +40,16 @@ class RedemptionLimitTest {
     private AuditClient auditClient;
 
     @Autowired
+    private VoucherService voucherService;
+
+    @Autowired
     private CampaignRepository campaignRepository;
+
+    @Autowired
+    private VoucherRepository voucherRepository;
+
+    @Autowired
+    private RedemptionRepository redemptionRepository;
 
     @Test
     void existingCampaignsDefaultToLimitOfTwo() {
@@ -42,5 +60,60 @@ class RedemptionLimitTest {
             assertEquals(2, c.getMaxRedemptionsPerUser(),
                     "campaign " + c.getId() + " should default to 2");
         }
+    }
+
+    @Test
+    void seededUserAtLimitIsRejectedIncludingVoidedRedemption() {
+        RedeemResponse res = voucherService.redeem("RAYA-0001", "user-99");
+
+        assertLimitRejected(res, 2);
+        // Rejection has no side effects.
+        assertEquals("ACTIVE", voucherRepository.findByCode("RAYA-0001").getStatus());
+        assertEquals(100, campaignRepository.findById(1L).orElseThrow().getRemainingStock());
+        assertEquals(2, redemptionRepository.countByCampaignIdAndUserId(1L, "user-99"));
+    }
+
+    @Test
+    void userCanRedeemUpToLimitThenIsRejected() {
+        assertOk(voucherService.redeem("RAYA-0001", "user-a"));
+        assertOk(voucherService.redeem("RAYA-0002", "user-a"));
+
+        assertLimitRejected(voucherService.redeem("RAYA-0003", "user-a"), 2);
+    }
+
+    @Test
+    void limitIsPerCampaign() {
+        assertOk(voucherService.redeem("RAYA-0001", "user-a"));
+        assertOk(voucherService.redeem("RAYA-0002", "user-a"));
+
+        assertOk(voucherService.redeem("MRDK-0001", "user-a"));
+    }
+
+    @Test
+    void limitIsPerUser() {
+        assertOk(voucherService.redeem("RAYA-0001", "user-a"));
+        assertOk(voucherService.redeem("RAYA-0002", "user-a"));
+
+        assertOk(voucherService.redeem("RAYA-0003", "user-b"));
+    }
+
+    @Test
+    void customLimitIsHonoured() {
+        Campaign campaign2 = campaignRepository.findById(2L).orElseThrow();
+        campaign2.setMaxRedemptionsPerUser(1);
+        campaignRepository.save(campaign2);
+
+        assertOk(voucherService.redeem("MRDK-0001", "user-a"));
+        assertLimitRejected(voucherService.redeem("MRDK-0002", "user-a"), 1);
+    }
+
+    private static void assertOk(RedeemResponse res) {
+        assertEquals("OK", res.getResult(), "unexpected failure: " + res.getMessage());
+    }
+
+    private static void assertLimitRejected(RedeemResponse res, int limit) {
+        assertEquals("FAILED", res.getResult());
+        assertEquals("Redemption limit reached: a user may redeem at most " + limit
+                + " voucher(s) in this campaign", res.getMessage());
     }
 }

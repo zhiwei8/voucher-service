@@ -24,6 +24,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.springframework.test.context.jdbc.Sql.ExecutionPhase.AFTER_TEST_METHOD;
 import static org.springframework.test.context.jdbc.Sql.ExecutionPhase.BEFORE_TEST_METHOD;
 
@@ -113,6 +116,15 @@ class RedemptionLimitTest {
 
         assertOk(voucherService.redeem("MRDK-0001", "user-a"));
         assertLimitRejected(voucherService.redeem("MRDK-0002", "user-a"), 1);
+    }
+
+    @Test
+    void auditIsSentForSuccessfulRedeemButNotForLimitRejection() {
+        assertOk(voucherService.redeem("RAYA-0001", "user-a"));
+        verify(auditClient, times(1)).recordRedemption("ACME", "RAYA-0001", "user-a");
+
+        assertLimitRejected(voucherService.redeem("RAYA-0002", "user-99"), 2);
+        verifyNoMoreInteractions(auditClient);
     }
 
     // Repeated so a race shows up reliably rather than by luck.

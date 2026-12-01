@@ -11,6 +11,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Date;
 
@@ -31,12 +34,22 @@ public class VoucherService {
     @Autowired
     private AuditClient auditClient;
 
+    @Transactional
     public RedeemResponse redeem(String code, String userId) {
 
-        Voucher voucher = voucherRepository.findByCode(code);
-        if (voucher == null) {
+        // Lock the campaign row first, then load the voucher. Every redeem in this
+        // campaign queues on the same lock, so the voucher status, stock and per-user
+        // count we read below cannot change until we commit. The voucher must not be
+        // loaded as an entity before the lock: the persistence context would hand back
+        // that stale copy on any later read in this transaction.
+        Long campaignId = voucherRepository.findCampaignIdByCode(code);
+        if (campaignId == null) {
             return RedeemResponse.fail("Voucher not found");
         }
+
+        Campaign campaign = campaignRepository.findByIdForUpdate(campaignId).orElseThrow();
+
+        Voucher voucher = voucherRepository.findByCode(code);
 
         if ("REDEEMED".equals(voucher.getStatus())) {
             return RedeemResponse.fail("Voucher already redeemed");
@@ -45,8 +58,6 @@ public class VoucherService {
         if ("VOID".equals(voucher.getStatus())) {
             return RedeemResponse.fail("Voucher is void");
         }
-
-        Campaign campaign = campaignRepository.findById(voucher.getCampaignId()).get();
 
         if (!campaign.isActive()) {
             return RedeemResponse.fail("Campaign is not active");
@@ -76,11 +87,20 @@ public class VoucherService {
                 voucher.getId(), campaign.getId(), userId, new Date());
         redemptionRepository.save(redemption);
 
-        try {
-            auditClient.recordRedemption(campaign.getClientCode(), voucher.getCode(), userId);
-        } catch (Exception e) {
-            log.error("audit call failed");
-        }
+        // Send the audit event only once the redemption is committed, and after the
+        // campaign lock is released, so a slow audit endpoint can't block other redeems.
+        String clientCode = campaign.getClientCode();
+        String voucherCode = voucher.getCode();
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    auditClient.recordRedemption(clientCode, voucherCode, userId);
+                } catch (Exception e) {
+                    log.error("audit call failed");
+                }
+            }
+        });
 
         return RedeemResponse.ok(voucher.getCode(), campaign.getRemainingStock());
     }

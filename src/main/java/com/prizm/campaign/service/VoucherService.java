@@ -97,7 +97,7 @@ public class VoucherService {
                 try {
                     auditClient.recordRedemption(clientCode, voucherCode, userId);
                 } catch (Exception e) {
-                    log.error("audit call failed");
+                    log.error("audit call failed", e);
                 }
             }
         });

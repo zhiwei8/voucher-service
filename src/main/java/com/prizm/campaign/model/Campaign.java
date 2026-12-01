@@ -22,8 +22,10 @@ public class Campaign {
 
     private boolean active;
 
+    // Keep in sync with the DEFAULT in schema.sql: Hibernate inserts every column
+    // explicitly, so the database default never applies to campaigns saved via JPA.
     @Column(name = "max_redemptions_per_user")
-    private int maxRedemptionsPerUser;
+    private int maxRedemptionsPerUser = 2;
 
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }

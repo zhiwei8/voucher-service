@@ -140,6 +140,8 @@ class RedemptionLimitTest {
 
         assertEquals(2, countOk(results), "results: " + messages(results));
         assertEquals(2, redemptionRepository.countByCampaignIdAndUserId(1L, "user-c"));
+        // Two concurrent successes must both decrement stock (no lost update): 100 -> 98.
+        assertEquals(98, campaignRepository.findById(1L).orElseThrow().getRemainingStock());
     }
 
     @RepeatedTest(value = 10, name = "{displayName} {currentRepetition}/{totalRepetitions}")

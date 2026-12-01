@@ -1,5 +1,7 @@
 # Per-user redemption limit - NOTES
 
+**Screen recording:** https://drive.google.com/file/d/1tvzfnJov8p02CZ0xpZ1L4L-QWMM16FvY/view?usp=sharing
+
 Each campaign now limits how many vouchers a single user can redeem. Existing campaigns default to **2**. A redeem over the limit is rejected with a clear message.
 
 **Time spent:** about 2.5 hours of work (16:05-18:45), plus setup before that.
